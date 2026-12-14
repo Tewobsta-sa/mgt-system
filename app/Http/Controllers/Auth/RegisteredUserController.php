@@ -33,6 +33,7 @@ class RegisteredUserController extends Controller
             $request->validate([
                 'name' => 'required|string|max:255',
                 'username' => 'required|string|unique:users',
+                'email' => 'nullable|email|max:255|unique:users,email',
                 'password' => 'required|string|min:8|confirmed',
                 'role' => 'required|string|in:super_admin,yesew_habt,tmhrt_kfl,mezmur_kfl,mereja_kfl,teacher',
                 'security_question' => 'required|string|max:255',
@@ -62,6 +63,7 @@ class RegisteredUserController extends Controller
             $newUser = User::create([
                 'name' => $request->name,
                 'username' => $request->username,
+                'email' => $request->email,
                 'password' => Hash::make($request->password),
                 'security_question' => $request->security_question,
                 'security_answer' => Hash::make($request->security_answer),
@@ -70,6 +72,16 @@ class RegisteredUserController extends Controller
 
             if ($request->filled('program_type_ids')) {
                 $newUser->programTypes()->sync($request->program_type_ids);
+            }
+
+            // Optional contact email: send the new user their credentials.
+            if ($newUser->email) {
+                $newUser->notify(
+                    new \App\Notifications\AccountCreatedNotification(
+                        $request->password,
+                        $targetRole,
+                    )
+                );
             }
 
             return response()->json(['message' => 'User registered successfully'], 201);
@@ -250,6 +262,7 @@ class RegisteredUserController extends Controller
         $request->validate([
             'name' => 'sometimes|string|max:255',
             'username' => 'sometimes|string|unique:users,username,' . $user->id,
+            'email' => 'nullable|email|max:255|unique:users,email,' . $user->id,
             'password' => 'nullable|string|min:8|confirmed',
             'security_question' => 'nullable|string|max:255',
             'security_answer' => 'nullable|string|max:255',
@@ -257,10 +270,12 @@ class RegisteredUserController extends Controller
             'program_type_ids.*' => 'exists:program_types,id',
         ]);
 
-        $user->fill($request->only(['name', 'username', 'security_question']));
+        $user->fill($request->only(['name', 'username', 'email', 'security_question']));
 
+        $passwordChanged = false;
         if ($request->filled('password')) {
             $user->password = Hash::make($request->password);
+            $passwordChanged = true;
         }
 
         if ($request->filled('security_answer')) {
@@ -268,6 +283,15 @@ class RegisteredUserController extends Controller
         }
 
         $user->save();
+
+        // Let the user know an administrator changed their password.
+        if ($passwordChanged && $user->email) {
+            $user->notify(
+                new \App\Notifications\PasswordChangedByAdminNotification(
+                    $request->password,
+                )
+            );
+        }
 
         if ($user->hasRole('teacher') && $request->filled('program_type_ids')) {
             $user->programTypes()->sync($request->program_type_ids);
