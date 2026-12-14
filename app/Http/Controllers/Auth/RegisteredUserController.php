@@ -10,7 +10,10 @@ use App\Services\AdminManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rules\Password;
 use App\Models\RefreshToken;
+use App\Models\ActivityLog;
+use App\Notifications\SuspiciousActivityNotification;
 use Spatie\Permission\Models\Role;
 
 class RegisteredUserController extends Controller
@@ -34,7 +37,7 @@ class RegisteredUserController extends Controller
                 'name' => 'required|string|max:255',
                 'username' => 'required|string|unique:users',
                 'email' => 'nullable|email|max:255|unique:users,email',
-                'password' => 'required|string|min:8|confirmed',
+                'password' => ['required', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
                 'role' => 'required|string|in:super_admin,yesew_habt,tmhrt_kfl,mezmur_kfl,mereja_kfl,teacher',
                 'security_question' => 'required|string|max:255',
                 'security_answer' => 'required|string|max:255',
@@ -143,7 +146,7 @@ class RegisteredUserController extends Controller
         $request->validate([
             'username' => 'required|string',
             'security_answer' => 'required|string',
-            'new_password' => 'required|string|min:8|confirmed',
+            'new_password' => ['required', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
         ]);
 
         // Lockout after 5 failed answers per username for 30 minutes.
@@ -181,6 +184,26 @@ class RegisteredUserController extends Controller
         $user->tokens()->delete();
         RefreshToken::revokeAllForUser($user);
 
+        // Record and flag the reset — the owner may not have done it.
+        ActivityLog::create([
+            'user_id' => $user->id,
+            'action' => 'security',
+            'model_type' => 'password_reset',
+            'model_id' => $user->id,
+            'details' => [
+                'event' => 'password_reset',
+                'summary' => "Password reset via security question for '{$user->username}'",
+                'user_agent' => $request->userAgent(),
+            ],
+            'ip_address' => $request->ip(),
+        ]);
+        if ($user->email) {
+            $user->notify(new SuspiciousActivityNotification(
+                SuspiciousActivityNotification::EVENT_PASSWORD_RESET,
+                ['ip' => $request->ip()]
+            ));
+        }
+
         return response()->json(['message' => 'Password reset successful'], 200);
     }
 
@@ -206,7 +229,7 @@ class RegisteredUserController extends Controller
         $request->validate([
             'name' => 'sometimes|string|max:255',
             'username' => 'sometimes|string|unique:users,username,' . $user->id,
-            'password' => 'nullable|string|min:8|confirmed',
+            'password' => ['nullable', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
             'current_password' => 'required_with:password',
             'security_question' => 'nullable|string|max:255',
             'security_answer' => 'nullable|string|max:255',
@@ -263,7 +286,7 @@ class RegisteredUserController extends Controller
             'name' => 'sometimes|string|max:255',
             'username' => 'sometimes|string|unique:users,username,' . $user->id,
             'email' => 'nullable|email|max:255|unique:users,email,' . $user->id,
-            'password' => 'nullable|string|min:8|confirmed',
+            'password' => ['nullable', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
             'security_question' => 'nullable|string|max:255',
             'security_answer' => 'nullable|string|max:255',
             'program_type_ids' => 'array',
