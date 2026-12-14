@@ -1,0 +1,95 @@
+name: church-mgmt
+
+# Orchestrates the full stack: MySQL + this Laravel API + queue worker +
+# the React frontend (expected at ../church-management) + Mailpit.
+#
+#   docker compose up -d --build
+#
+# Frontend: http://localhost:8080  |  API: http://localhost:8001  |  Mailpit: http://localhost:8025
+
+x-backend-env: &backend-env
+  APP_NAME: "Church Management"
+  APP_ENV: production
+  APP_DEBUG: "false"
+  APP_URL: http://localhost:8080
+  # Local-dev only key. Generate a fresh one for any real deployment.
+  APP_KEY: base64:xpT5tcWpqIC835hbE1uJhqnLYz4ssTmg8mEbDDR5/Qw=
+  DB_CONNECTION: mysql
+  DB_HOST: db
+  DB_PORT: 3306
+  DB_DATABASE: mgt_system
+  DB_USERNAME: church
+  DB_PASSWORD: church_dev_password
+  SESSION_DRIVER: database
+  SESSION_LIFETIME: 120
+  QUEUE_CONNECTION: database
+  CACHE_STORE: database
+  BROADCAST_CONNECTION: log
+  FILESYSTEM_DISK: local
+  LOG_CHANNEL: stderr
+  MAIL_MAILER: smtp
+  MAIL_HOST: mailpit
+  MAIL_PORT: 1025
+  MAIL_FROM_ADDRESS: no-reply@church.local
+  MAIL_FROM_NAME: "Church Management"
+
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: mgt_system
+      MYSQL_USER: church
+      MYSQL_PASSWORD: church_dev_password
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uchurch", "-pchurch_dev_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build: .
+    image: church-mgmt-backend
+    restart: unless-stopped
+    environment: *backend-env
+    ports:
+      - "8001:80" # host port 8000 is commonly already taken
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/up"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  queue:
+    image: church-mgmt-backend
+    restart: unless-stopped
+    environment: *backend-env
+    command: ["php", "artisan", "queue:work", "database", "--sleep=3", "--tries=3", "--timeout=90", "--verbose"]
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  frontend:
+    build: ../church-management
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_started
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "8025:8025"
+
+volumes:
+  db-data:

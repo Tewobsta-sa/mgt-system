@@ -1,0 +1,15 @@
+.git
+.github
+vendor
+node_modules
+storage/logs/*.log
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+.env
+.env.*
+!.env.example
+tests
+_ide_helper.php
+Dockerfile
+*.md
