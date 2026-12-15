@@ -7,6 +7,14 @@
     php_flag session.upload_progress.enabled off
 </IfModule>
 
+# The host runs LiteSpeed with a public page cache (lscache). API
+# responses must never be served from it — it caches per-URL without
+# varying on the Authorization header, so one user's data could be
+# served to another.
+<IfModule litespeed>
+    CacheDisable public
+</IfModule>
+
 <IfModule mod_rewrite.c>
     <IfModule mod_negotiation.c>
         Options -MultiViews -Indexes
