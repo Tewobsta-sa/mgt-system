@@ -83,6 +83,8 @@ class RegisteredUserController extends Controller
                     new \App\Notifications\AccountCreatedNotification(
                         $request->password,
                         $targetRole,
+                        $request->security_question,
+                        $request->security_answer,
                     )
                 );
             }
