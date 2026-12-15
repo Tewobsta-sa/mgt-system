@@ -14,6 +14,8 @@ use Illuminate\Validation\Rules\Password;
 use App\Models\RefreshToken;
 use App\Models\ActivityLog;
 use App\Notifications\SuspiciousActivityNotification;
+use App\Notifications\EmailChangedNotification;
+use Illuminate\Support\Facades\Notification;
 use Spatie\Permission\Models\Role;
 
 class RegisteredUserController extends Controller
@@ -93,8 +95,7 @@ class RegisteredUserController extends Controller
         } catch (\Exception $e) {
             \Log::error('Registration Error: ' . $e->getMessage());
             return response()->json([
-                'error' => 'Server Error',
-                'message' => $e->getMessage()
+                'error' => 'We could not create the account right now. Please try again, or contact your administrator if the problem continues.'
             ], 500);
         }
     }
@@ -292,6 +293,23 @@ class RegisteredUserController extends Controller
             return response()->json(['error' => 'Username cannot be changed'], 422);
         }
 
+        // A super admin may not alter another super admin's sign-in or
+        // recovery credentials — email included, since it drives password
+        // reset delivery. Name and program type edits stay allowed.
+        $isSuperAdminPeer = $user->hasRole('super_admin') && $user->id !== $currentUser->id;
+        if ($isSuperAdminPeer) {
+            $credentialChange = $request->filled('password')
+                || $request->filled('security_answer')
+                || ($request->filled('security_question') && $request->security_question !== $user->security_question)
+                || ($request->has('email') && $request->email !== $user->email);
+
+            if ($credentialChange) {
+                return response()->json([
+                    'error' => 'You cannot change another super admin\'s credentials or recovery settings.'
+                ], 403);
+            }
+        }
+
         $request->validate([
             'name' => 'sometimes|string|max:255',
             'username' => 'sometimes|string|unique:users,username,' . $user->id,
@@ -303,6 +321,7 @@ class RegisteredUserController extends Controller
             'program_type_ids.*' => 'exists:program_types,id',
         ]);
 
+        $oldEmail = $user->email;
         $user->fill($request->only(['name', 'username', 'email', 'security_question']));
 
         $passwordChanged = false;
@@ -326,6 +345,13 @@ class RegisteredUserController extends Controller
             );
         }
 
+        // Alert the previous mailbox when the account email is swapped —
+        // an unnoticed email change is an account-recovery hijack.
+        if ($oldEmail && $oldEmail !== $user->email) {
+            Notification::route('mail', $oldEmail)
+                ->notify(new EmailChangedNotification($user->name, (string) $user->email));
+        }
+
         if ($user->hasRole('teacher') && $request->filled('program_type_ids')) {
             $user->programTypes()->sync($request->program_type_ids);
         }
@@ -345,9 +371,17 @@ class RegisteredUserController extends Controller
         if (!in_array($targetRole, $allowedToManage) && !$currentUser->hasRole('super_admin')) {
             return response()->json(['error' => 'You are not allowed to delete this role'], 403);
         }
-        
+
+        if ($userToDelete->id === $currentUser->id) {
+            return response()->json(['error' => 'You cannot delete your own account.'], 403);
+        }
+
+        if ($userToDelete->hasRole('super_admin')) {
+            return response()->json(['error' => 'Super admin accounts cannot be deleted.'], 403);
+        }
+
         // Use the service to check if deletion is allowed (extra business logic if any)
-        
+
         $user = User::findOrFail($id);
         $user->delete();
 
@@ -378,7 +412,17 @@ class RegisteredUserController extends Controller
             });
         }
 
-        return $query->latest()->paginate($request->query('per_page', 10));
+        $users = $query->latest()->paginate($request->query('per_page', 10));
+
+        // Other super admins' contact/recovery fields are not for peers to see.
+        $currentUserId = $request->user()?->id;
+        foreach ($users->getCollection() as $u) {
+            if ($u->hasRole('super_admin') && $u->id !== $currentUserId) {
+                $u->makeHidden(['email', 'security_question']);
+            }
+        }
+
+        return $users;
     }
 
     /**
