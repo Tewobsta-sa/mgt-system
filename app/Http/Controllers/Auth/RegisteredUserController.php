@@ -10,7 +10,10 @@ use App\Services\AdminManagementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rules\Password;
 use App\Models\RefreshToken;
+use App\Models\ActivityLog;
+use App\Notifications\SuspiciousActivityNotification;
 use Spatie\Permission\Models\Role;
 
 class RegisteredUserController extends Controller
@@ -33,7 +36,8 @@ class RegisteredUserController extends Controller
             $request->validate([
                 'name' => 'required|string|max:255',
                 'username' => 'required|string|unique:users',
-                'password' => 'required|string|min:8|confirmed',
+                'email' => 'nullable|email|max:255|unique:users,email',
+                'password' => ['required', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
                 'role' => 'required|string|in:super_admin,yesew_habt,tmhrt_kfl,mezmur_kfl,mereja_kfl,teacher',
                 'security_question' => 'required|string|max:255',
                 'security_answer' => 'required|string|max:255',
@@ -62,6 +66,7 @@ class RegisteredUserController extends Controller
             $newUser = User::create([
                 'name' => $request->name,
                 'username' => $request->username,
+                'email' => $request->email,
                 'password' => Hash::make($request->password),
                 'security_question' => $request->security_question,
                 'security_answer' => Hash::make($request->security_answer),
@@ -70,6 +75,16 @@ class RegisteredUserController extends Controller
 
             if ($request->filled('program_type_ids')) {
                 $newUser->programTypes()->sync($request->program_type_ids);
+            }
+
+            // Optional contact email: send the new user their credentials.
+            if ($newUser->email) {
+                $newUser->notify(
+                    new \App\Notifications\AccountCreatedNotification(
+                        $request->password,
+                        $targetRole,
+                    )
+                );
             }
 
             return response()->json(['message' => 'User registered successfully'], 201);
@@ -131,7 +146,7 @@ class RegisteredUserController extends Controller
         $request->validate([
             'username' => 'required|string',
             'security_answer' => 'required|string',
-            'new_password' => 'required|string|min:8|confirmed',
+            'new_password' => ['required', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
         ]);
 
         // Lockout after 5 failed answers per username for 30 minutes.
@@ -169,6 +184,26 @@ class RegisteredUserController extends Controller
         $user->tokens()->delete();
         RefreshToken::revokeAllForUser($user);
 
+        // Record and flag the reset — the owner may not have done it.
+        ActivityLog::create([
+            'user_id' => $user->id,
+            'action' => 'security',
+            'model_type' => 'password_reset',
+            'model_id' => $user->id,
+            'details' => [
+                'event' => 'password_reset',
+                'summary' => "Password reset via security question for '{$user->username}'",
+                'user_agent' => $request->userAgent(),
+            ],
+            'ip_address' => $request->ip(),
+        ]);
+        if ($user->email) {
+            $user->notify(new SuspiciousActivityNotification(
+                SuspiciousActivityNotification::EVENT_PASSWORD_RESET,
+                ['ip' => $request->ip()]
+            ));
+        }
+
         return response()->json(['message' => 'Password reset successful'], 200);
     }
 
@@ -197,7 +232,8 @@ class RegisteredUserController extends Controller
 
         $request->validate([
             'name' => 'sometimes|string|max:255',
-            'password' => 'nullable|string|min:8|confirmed',
+            'username' => 'sometimes|string|unique:users,username,' . $user->id,
+            'password' => ['nullable', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
             'current_password' => 'required_with:password',
             'security_question' => 'nullable|string|max:255',
             'security_answer' => 'nullable|string|max:255',
@@ -256,17 +292,21 @@ class RegisteredUserController extends Controller
 
         $request->validate([
             'name' => 'sometimes|string|max:255',
-            'password' => 'nullable|string|min:8|confirmed',
+            'username' => 'sometimes|string|unique:users,username,' . $user->id,
+            'email' => 'nullable|email|max:255|unique:users,email,' . $user->id,
+            'password' => ['nullable', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
             'security_question' => 'nullable|string|max:255',
             'security_answer' => 'nullable|string|max:255',
             'program_type_ids' => 'array',
             'program_type_ids.*' => 'exists:program_types,id',
         ]);
 
-        $user->fill($request->only(['name', 'security_question']));
+        $user->fill($request->only(['name', 'username', 'email', 'security_question']));
 
+        $passwordChanged = false;
         if ($request->filled('password')) {
             $user->password = Hash::make($request->password);
+            $passwordChanged = true;
         }
 
         if ($request->filled('security_answer')) {
@@ -274,6 +314,15 @@ class RegisteredUserController extends Controller
         }
 
         $user->save();
+
+        // Let the user know an administrator changed their password.
+        if ($passwordChanged && $user->email) {
+            $user->notify(
+                new \App\Notifications\PasswordChangedByAdminNotification(
+                    $request->password,
+                )
+            );
+        }
 
         if ($user->hasRole('teacher') && $request->filled('program_type_ids')) {
             $user->programTypes()->sync($request->program_type_ids);

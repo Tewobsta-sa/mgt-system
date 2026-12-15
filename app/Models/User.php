@@ -22,6 +22,7 @@ class User extends Authenticatable
     protected $fillable = [
         'name',
         'username', // Changed from 'email' to 'username'
+        'email',
         'password',
         'security_question',
         'security_answer',

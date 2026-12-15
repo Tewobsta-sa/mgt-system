@@ -27,6 +27,14 @@ return Application::configure(basePath: dirname(__DIR__))
 
         //
     })
+    // Shared hosting has no supervisor for a persistent worker — the
+    // per-minute cron ticks schedule:run, which drains queued jobs
+    // (mail) then exits.
+    ->withSchedule(function (\Illuminate\Console\Scheduling\Schedule $schedule): void {
+        $schedule->command('queue:work database --stop-when-empty --max-time=55')
+            ->everyMinute()
+            ->withoutOverlapping();
+    })
     ->withExceptions(function (Exceptions $exceptions): void {
         //
     })->create();
