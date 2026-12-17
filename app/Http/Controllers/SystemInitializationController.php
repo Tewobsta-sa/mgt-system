@@ -7,6 +7,7 @@ use App\Models\RefreshToken;
 use App\Services\SystemInitializationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rules\Password;
 use Spatie\Permission\Models\Role;
 
 class SystemInitializationController extends Controller
@@ -40,7 +41,7 @@ class SystemInitializationController extends Controller
         $request->validate([
             'name' => 'required|string|max:255',
             'username' => 'required|string|unique:users',
-            'password' => 'required|string|min:8|confirmed',
+            'password' => ['required', 'string', Password::min(8)->letters()->numbers()->mixedCase(), 'confirmed'],
             'role' => 'required|string|in:' . implode(',', array_keys(SystemInitializationService::getInitializationRoles())),
             'security_question' => 'required|string|max:255',
             'security_answer' => 'required|string|max:255',
@@ -77,7 +78,7 @@ class SystemInitializationController extends Controller
             'user' => $user,
             'role' => $user->getRoleNames()->first(),
             'access_token' => $accessToken,
-            'refresh_token' => $refreshToken->token,
+            'refresh_token' => $refreshToken->plainTextToken,
             'token_type' => 'Bearer',
             'expires_in' => 900, // 15 minutes in seconds
         ], 201);
