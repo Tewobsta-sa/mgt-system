@@ -61,6 +61,40 @@ Route::get('/media/{path}', function (string $path) {
 
 /*
 |--------------------------------------------------------------------------
+| Maintenance (token-gated — for hosts without shell/artisan access)
+|--------------------------------------------------------------------------
+| Dead unless storage/app/maintenance-token.txt exists: put a random string
+| in that file via cPanel File Manager, open
+|   /api/maintenance/{token}/{action}
+| in the browser, then DELETE the file when done. Whitelisted commands
+| only — this can never run arbitrary code. route:cache is intentionally
+| absent (closure routes like /media can't be route-cached).
+*/
+Route::get('/maintenance/{token}/{action}', function (string $token, string $action) {
+    $expected = @file_get_contents(storage_path('app/maintenance-token.txt'));
+    abort_if(!$expected || !hash_equals(trim($expected), $token), 404);
+
+    $allowed = [
+        'config-cache'   => ['config:cache', []],
+        'cache-clear'    => ['cache:clear', []],
+        'optimize-clear' => ['optimize:clear', []],
+        'queue-failed'   => ['queue:failed', []],
+        'queue-retry'    => ['queue:retry', ['id' => ['all']]],
+    ];
+
+    abort_if(!isset($allowed[$action]), 404);
+
+    [$command, $parameters] = $allowed[$action];
+    \Illuminate\Support\Facades\Artisan::call($command, $parameters);
+
+    return response()->json([
+        'action' => $action,
+        'output' => \Illuminate\Support\Facades\Artisan::output(),
+    ]);
+})->middleware('throttle:6,1');
+
+/*
+|--------------------------------------------------------------------------
 | Authentication (Rate-Limited)
 |--------------------------------------------------------------------------
 */
