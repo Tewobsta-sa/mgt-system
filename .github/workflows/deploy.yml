@@ -76,6 +76,26 @@ jobs:
             git ls-files > /tmp/upload.txt
           fi
 
+          # composer.lock is tracked but vendor/ is not, so `composer install`
+          # above alone would never reach the server — dependency/security
+          # updates must be pushed explicitly. Diff the lock between revisions
+          # and add the vendor dirs of packages whose versions changed.
+          if [ -n "$OLD" ] && git cat-file -e "$OLD^{commit}" 2>/dev/null \
+             && git diff --name-only "$OLD" HEAD | grep -q '^composer\.lock$'; then
+            echo "== composer.lock changed — adding updated vendor packages =="
+            git show "$OLD:composer.lock" \
+              | jq -r '.packages[] | "\(.name)=\(.version)"' | sort > /tmp/old-pkgs.txt
+            jq -r '.packages[] | "\(.name)=\(.version)"' composer.lock | sort > /tmp/new-pkgs.txt
+            comm -13 /tmp/old-pkgs.txt /tmp/new-pkgs.txt | cut -d= -f1 | sort -u \
+              | while read -r pkg; do
+                  if [ -d "vendor/$pkg" ]; then
+                    echo "  + vendor/$pkg"
+                    find "vendor/$pkg" -type f >> /tmp/upload.txt
+                  fi
+                done
+            sort -u /tmp/upload.txt -o /tmp/upload.txt
+          fi
+
           # Same exclusions the tarball had (mostly redundant since only
           # tracked files are listed, but keeps tests/ and .github/ out).
           grep -vE '^\.github/|^tests/|^\.env|\.env\.|\.log$' /tmp/upload.txt \
@@ -90,6 +110,12 @@ jobs:
           flush() {
             [ "$i" -eq 0 ] && return 0
             if [ "$outdir" = "." ]; then dir="$REL"; else dir="$REL/$outdir"; fi
+            # Best-effort mkdir — updated packages may add new subdirectories.
+            case "$dir" in
+              */vendor/*) curl -sfS -G -H "$AUTH" \
+                "https://$HOST:2083/execute/Fileman/mkdir" \
+                --data-urlencode "path=$dir" >/dev/null 2>&1 || true ;;
+            esac
             resp=$(curl -sfS -H "$AUTH" \
               "https://$HOST:2083/execute/Fileman/upload_files?dir=$dir&overwrite=1" \
               "${args[@]}")
