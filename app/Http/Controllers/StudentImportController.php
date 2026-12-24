@@ -7,6 +7,7 @@ use App\Models\Student;
 use App\Services\StudentIdGenerator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -355,6 +356,101 @@ class StudentImportController extends Controller
             'skipped_count' => count($skippedDuplicates),
             'skipped_duplicates' => $skippedDuplicates,
         ], 201);
+    }
+
+    /**
+     * Bulk photo import: accepts a ZIP of images where each file is named after
+     * a student_id. Filenames can't contain "/" or "\" — IDs like "REG/001" are
+     * matched by stripping every non-alphanumeric character on both sides, so
+     * "REG-001.jpg", "REG_001.png" and "REG001.webp" all match the same student.
+     */
+    public function importPictures(Request $request)
+    {
+        $request->validate([
+            'file' => 'required|file|mimes:zip|max:102400',
+        ]);
+
+        $zip = new \ZipArchive();
+        if ($zip->open($request->file('file')->getRealPath()) !== true) {
+            return response()->json(['message' => 'Could not read the ZIP archive.'], 422);
+        }
+
+        $lookup = [];
+        foreach (Student::select('id', 'student_id', 'picture', 'name')->get() as $s) {
+            $key = self::pictureKey($s->student_id);
+            if ($key !== '' && !isset($lookup[$key])) {
+                $lookup[$key] = $s;
+            }
+        }
+
+        $matched = [];
+        $unmatched = [];
+        $skipped = [];
+        $allowedExt = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $entryName = $zip->getNameIndex($i);
+            $basename = basename(str_replace('\\', '/', $entryName));
+
+            // Skip directories, macOS metadata and hidden files
+            if ($basename === '' || str_ends_with($entryName, '/')
+                || str_starts_with($basename, '.')
+                || str_starts_with($entryName, '__MACOSX')) {
+                continue;
+            }
+
+            $ext = strtolower(pathinfo($basename, PATHINFO_EXTENSION));
+            if (!in_array($ext, $allowedExt, true)) {
+                $skipped[] = ['file' => $basename, 'reason' => 'Unsupported type — use jpg, jpeg, png, webp or gif.'];
+                continue;
+            }
+
+            $student = $lookup[self::pictureKey(pathinfo($basename, PATHINFO_FILENAME))] ?? null;
+            if (!$student) {
+                $unmatched[] = $basename;
+                continue;
+            }
+
+            $contents = $zip->getFromIndex($i);
+            if ($contents === false || @getimagesizefromstring($contents) === false) {
+                $skipped[] = ['file' => $basename, 'reason' => 'File is not a valid image.'];
+                continue;
+            }
+            if (strlen($contents) > 10 * 1024 * 1024) {
+                $skipped[] = ['file' => $basename, 'reason' => 'Image exceeds 10MB.'];
+                continue;
+            }
+
+            try {
+                if ($student->picture) {
+                    Storage::disk('public')->delete($student->picture);
+                }
+                $safeId = preg_replace('/[^A-Za-z0-9_-]+/', '-', $student->student_id);
+                $path = "students/pictures/{$safeId}-" . \Illuminate\Support\Str::random(8) . ".{$ext}";
+                Storage::disk('public')->put($path, $contents);
+                $student->picture = $path;
+                $student->save();
+                $matched[] = ['file' => $basename, 'student_id' => $student->student_id, 'name' => $student->name];
+            } catch (\Throwable $e) {
+                $skipped[] = ['file' => $basename, 'reason' => 'Failed to store: ' . $e->getMessage()];
+            }
+        }
+
+        $zip->close();
+
+        return response()->json([
+            'message' => 'Photo import complete',
+            'matched_count' => count($matched),
+            'matched' => $matched,
+            'unmatched_count' => count($unmatched),
+            'unmatched_files' => $unmatched,
+            'skipped' => $skipped,
+        ]);
+    }
+
+    private static function pictureKey(?string $value): string
+    {
+        return strtoupper(preg_replace('/[^A-Za-z0-9]+/', '', (string) $value));
     }
 
     /**
