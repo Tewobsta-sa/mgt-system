@@ -177,6 +177,7 @@ Route::middleware(['auth:sanctum', 'require.init', 'throttle:240,1'])->group(fun
             Route::get('/import/template', [StudentImportController::class, 'template']);
             Route::get('/import/template/{track}', [StudentImportController::class, 'template']);
             Route::post('/import', [StudentImportController::class, 'import']);
+            Route::post('/import/pictures', [StudentImportController::class, 'importPictures']);
             Route::post('/import/regular', [StudentImportController::class, 'import']);
             Route::post('/import/young', [StudentImportController::class, 'import']);
             Route::post('/import/distance', [StudentImportController::class, 'import']);
