@@ -29,11 +29,14 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     // Shared hosting has no supervisor for a persistent worker — the
     // per-minute cron ticks schedule:run, which drains queued jobs
-    // (mail) then exits.
+    // (mail) then exits. tries/backoff absorb transient shared-host
+    // errors (e.g. MySQL "too many connections"); sleep=3 eases polling.
     ->withSchedule(function (\Illuminate\Console\Scheduling\Schedule $schedule): void {
-        $schedule->command('queue:work database --stop-when-empty --max-time=55')
+        $schedule->command('queue:work database --stop-when-empty --max-time=55 --sleep=3 --tries=3 --backoff=10')
             ->everyMinute()
-            ->withoutOverlapping();
+            // 10-minute mutex expiry: if a worker is killed mid-run, the
+            // lock frees itself quickly instead of muting mail for a day.
+            ->withoutOverlapping(10);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //
