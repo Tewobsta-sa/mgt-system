@@ -111,10 +111,22 @@ jobs:
             [ "$i" -eq 0 ] && return 0
             if [ "$outdir" = "." ]; then dir="$REL"; else dir="$REL/$outdir"; fi
             # Best-effort mkdir — updated packages may add new subdirectories.
+            # Fileman/mkdir takes (path=parent, name=new dir) and isn't
+            # recursive, so walk each segment under $REL; existing dirs just
+            # return an error we can ignore.
             case "$dir" in
-              */vendor/*) curl -sfS -G -H "$AUTH" \
-                "https://$HOST:2083/execute/Fileman/mkdir" \
-                --data-urlencode "path=$dir" >/dev/null 2>&1 || true ;;
+              */vendor/*)
+                parent="$REL"
+                rest="${dir#$REL/}"
+                IFS='/' read -ra segs <<< "$rest"
+                for seg in "${segs[@]}"; do
+                  [ -z "$seg" ] && continue
+                  curl -sfS -G -H "$AUTH" \
+                    "https://$HOST:2083/execute/Fileman/mkdir" \
+                    --data-urlencode "path=$parent" \
+                    --data-urlencode "name=$seg" >/dev/null 2>&1 || true
+                  parent="$parent/$seg"
+                done ;;
             esac
             resp=$(curl -sfS -H "$AUTH" \
               "https://$HOST:2083/execute/Fileman/upload_files?dir=$dir&overwrite=1" \
