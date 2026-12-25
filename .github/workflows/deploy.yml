@@ -63,9 +63,24 @@ jobs:
           check() { echo "$1"; echo "$1" | grep -q '"status":1' || { echo "API call FAILED"; exit 1; }; }
 
           echo "== read last deployed revision =="
-          resp=$(curl -sfS -H "$AUTH" \
+          resp=$(curl -sS -w '\n%{http_code}' -H "$AUTH" \
             "https://$HOST:2083/execute/Fileman/get_file_content?dir=$REL&file=.deploy-rev" || true)
+          http_code=$(tail -n1 <<<"$resp")
+          resp=$(sed '$d' <<<"$resp")
           echo "$resp"
+
+          # A missing file comes back as a normal status:0 response, so any
+          # auth/transport failure here means credentials or connectivity —
+          # abort rather than misread it as "no prior revision" and attempt
+          # a wasteful full upload that is doomed to fail anyway.
+          case "$http_code" in
+            401|403)
+              echo "cPanel API rejected the request (HTTP $http_code) — regenerate CPANEL_API_TOKEN (password changes revoke all tokens) or check cPHulk IP blocking"
+              exit 1 ;;
+            000|"")
+              echo "cannot reach https://$HOST:2083 — check FTP_HOST secret and host firewall"
+              exit 1 ;;
+          esac
           OLD=$(echo "$resp" | jq -r '.data.content // empty' | tr -d '[:space:]')
 
           if [ -n "$OLD" ] && git cat-file -e "$OLD^{commit}" 2>/dev/null; then
